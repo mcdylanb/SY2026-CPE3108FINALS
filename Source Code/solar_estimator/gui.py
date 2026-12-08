@@ -151,12 +151,10 @@ class SolarEstimatorApp(ttk.Frame):
         right.rowconfigure(0, weight=3)
         right.rowconfigure(2, weight=2)
 
-        # Placeholder for the future plot (#5). Draw into self.plot_frame.
+        # Plot of Readings, curve and Estimate (#5), drawn into self.plot_frame.
         self.plot_frame = ttk.LabelFrame(right, text="Plot", padding=6)
         self.plot_frame.grid(row=0, column=0, sticky="nsew")
-        ttk.Label(self.plot_frame, text="(plot will appear here)", foreground="#777777").pack(
-            expand=True
-        )
+        self.plot = self._build_plot()
 
         # Results area: the Estimate and Readings Used, or an error in red.
         results_frame = ttk.LabelFrame(right, text="Result", padding=6)
@@ -172,6 +170,37 @@ class SolarEstimatorApp(ttk.Frame):
         steps_frame.grid(row=2, column=0, sticky="nsew")
         self.steps_text = tk.Text(steps_frame, height=8, wrap="word", state="disabled")
         self.steps_text.pack(fill="both", expand=True)
+
+    def _build_plot(self):
+        """Embed the matplotlib plot, or a note if matplotlib isn't installed.
+
+        plot.py is imported here, not at the top, so the app still runs without it.
+        """
+        try:
+            from .plot import ResultPlot
+        except ImportError:
+            ttk.Label(
+                self.plot_frame,
+                text="Install matplotlib to see the plot: pip install matplotlib",
+                foreground="#777777",
+            ).pack(expand=True)
+            return None
+        return ResultPlot(self.plot_frame)
+
+    def _update_plot(self, result):
+        """Redraw the plot for this Result; a refused Result shows the Readings only."""
+        if self.plot is None:
+            return
+        # A refused Result has no Dataset unit of its own, so use the chosen one.
+        unit = self.unit_var.get() if result.error else result.unit
+        try:
+            readings = core.parse_readings(self.readings_raw(), unit)
+        except ValueError:
+            readings = []
+        if result.error:
+            self.plot.clear(readings, unit)
+        else:
+            self.plot.show(result, readings)
 
     # ------------------------------------------------------------------- unit
 
@@ -279,6 +308,7 @@ class SolarEstimatorApp(ttk.Frame):
     def show_result(self, result):
         """Show the Result: refusals in red, the Estimate in black, warnings in amber."""
         self._last_result = result
+        self._update_plot(result)
         # Warnings get their own amber label under the main results label.
         if not hasattr(self, "warnings_label"):
             self.warnings_label = ttk.Label(

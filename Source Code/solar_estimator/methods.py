@@ -67,9 +67,17 @@ def lagrange(readings, target_minutes, points):
     The result may be negative; core.estimate clamps it and warns.
     """
     used = nearest_readings(readings, target_minutes, points)
-    x = target_minutes
+    return lagrange_value(used, target_minutes), used
 
-    estimate = 0.0
+
+def lagrange_value(used, x):
+    """Evaluate the Lagrange polynomial through the Readings `used` at time x (minutes).
+
+    P(x) = sum of y_i * L_i(x), with L_i(x) = product over j != i of (x - x_j) / (x_i - x_j).
+    Shared by lagrange() and the plot's curve (curve.py), so both use the same math.
+    The value is raw: it may be negative.
+    """
+    value = 0.0
     for i, reading_i in enumerate(used):
         x_i, y_i = reading_i.minutes, reading_i.watts
 
@@ -81,6 +89,6 @@ def lagrange(readings, target_minutes, points):
             x_j = reading_j.minutes
             basis *= (x - x_j) / (x_i - x_j)
 
-        estimate += y_i * basis
+        value += y_i * basis
 
-    return estimate, used
+    return value
