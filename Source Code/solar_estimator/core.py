@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import methods
+from . import methods, units
 from .timefmt import format_time, parse_time
 
 
@@ -20,14 +20,14 @@ class Reading:
     """One measured data point: a time of day and the output measured then."""
 
     minutes: int  # minutes since midnight
-    watts: float
+    watts: float  # always watts internally, whatever the Dataset's unit
 
 
 @dataclass
 class Result:
     """Everything the GUI needs to show after an estimation attempt."""
 
-    estimate: float | None  # watts; None when refused
+    estimate: float | None  # watts (internal); None when refused
     target_minutes: int | None
     readings_used: list[Reading]
     method: str  # "linear" (later "lagrange")
@@ -36,6 +36,7 @@ class Result:
     exact_match: bool = False
     raw_estimate: float | None = None
     steps: list[str] = field(default_factory=list)
+    unit: str = "W"  # the Dataset's unit, for display only; values above stay in watts
 
 
 # Method name -> function(readings, target_minutes) -> (estimate_watts, readings_used)
@@ -55,8 +56,11 @@ def _refuse(message, method, target_minutes=None):
     )
 
 
-def parse_readings(readings_raw):
-    """Turn raw (time, output) pairs into Readings sorted by time. Raises ValueError."""
+def parse_readings(readings_raw, unit="W"):
+    """Turn raw (time, output) pairs into Readings sorted by time. Raises ValueError.
+
+    Outputs are typed in the Dataset's unit (W or kW) and stored as watts.
+    """
     readings = []
     for row_number, (raw_time, raw_output) in enumerate(readings_raw, start=1):
         try:
@@ -64,7 +68,7 @@ def parse_readings(readings_raw):
         except ValueError as exc:
             raise ValueError(f"Reading {row_number}: time {exc}") from None
         try:
-            watts = float(raw_output)
+            watts = units.to_watts(raw_output, unit)
         except (TypeError, ValueError):
             raise ValueError(
                 f'Reading {row_number}: output "{raw_output}" is not a number.'
@@ -74,20 +78,27 @@ def parse_readings(readings_raw):
     return readings
 
 
-def estimate(readings_raw, target_raw, method="linear", points=4) -> Result:
+def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -> Result:
     """Estimate the output at the Target Time from the given Readings.
 
     readings_raw: list of (time, output) pairs, e.g. [("09:00", 500), ("11:00", 900)]
     target_raw:   the Target Time, e.g. "10:30"
     method:       "linear" (the only Method so far)
     points:       how many Readings Lagrange should use (ignored by Linear)
+    unit:         the Dataset's unit, "W" or "kW"; Reading outputs are typed in it.
+                  Result.estimate and Reading.watts are always in watts.
     """
     method = str(method).strip().lower()
     if method not in METHODS:
         return _refuse(f'Unknown Method "{method}".', method)
 
     try:
-        readings = parse_readings(readings_raw)
+        unit = units.normalise_unit(unit)
+    except ValueError as exc:
+        return _refuse(str(exc), method)
+
+    try:
+        readings = parse_readings(readings_raw, unit)
     except ValueError as exc:
         return _refuse(str(exc), method)
 
@@ -119,4 +130,5 @@ def estimate(readings_raw, target_raw, method="linear", points=4) -> Result:
         readings_used=list(used),
         method=method,
         raw_estimate=value,
+        unit=unit,
     )
