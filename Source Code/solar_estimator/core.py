@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import methods
-from .timefmt import format_time, parse_time
+from . import methods, rules
+from .timefmt import parse_time
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,10 @@ def _refuse(message, method, target_minutes=None):
 
 
 def parse_readings(readings_raw):
-    """Turn raw (time, output) pairs into Readings sorted by time. Raises ValueError."""
+    """Turn raw (time, output) pairs into Readings, kept in input order.
+
+    Reading N in messages is the Nth pair given. Raises ValueError.
+    """
     readings = []
     for row_number, (raw_time, raw_output) in enumerate(readings_raw, start=1):
         try:
@@ -70,7 +73,6 @@ def parse_readings(readings_raw):
                 f'Reading {row_number}: output "{raw_output}" is not a number.'
             ) from None
         readings.append(Reading(minutes, watts))
-    readings.sort(key=lambda reading: reading.minutes)
     return readings
 
 
@@ -96,16 +98,24 @@ def estimate(readings_raw, target_raw, method="linear", points=4) -> Result:
     except ValueError as exc:
         return _refuse(f"Target Time {exc}", method)
 
-    if len(readings) < 2:
-        return _refuse("At least 2 Readings are needed to estimate.", method, target_minutes)
+    # Dataset and Target Time rules (shared by every Method; see rules.py).
+    try:
+        readings, warnings = rules.validate_dataset(readings)
+        rules.check_target(readings, target_minutes)
+    except ValueError as exc:
+        return _refuse(str(exc), method, target_minutes)
 
-    first, last = readings[0].minutes, readings[-1].minutes
-    if not first <= target_minutes <= last:
-        return _refuse(
-            f"Target Time {format_time(target_minutes)} is outside the Data Range "
-            f"{format_time(first)}-{format_time(last)}.",
-            method,
-            target_minutes,
+    match = rules.find_exact_match(readings, target_minutes)
+    if match is not None:
+        # No interpolation needed: the Estimate is the Reading itself.
+        return Result(
+            estimate=match.watts,
+            target_minutes=target_minutes,
+            readings_used=[match],
+            method=method,
+            warnings=warnings,
+            exact_match=True,
+            raw_estimate=match.watts,
         )
 
     try:
@@ -118,5 +128,6 @@ def estimate(readings_raw, target_raw, method="linear", points=4) -> Result:
         target_minutes=target_minutes,
         readings_used=list(used),
         method=method,
+        warnings=warnings,
         raw_estimate=value,
     )
