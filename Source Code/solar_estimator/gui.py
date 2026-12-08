@@ -2,7 +2,7 @@
 
 Layout:
     left  = Readings table + entry row (Add / Edit / Delete) + Target Time + Estimate
-    right = plot placeholder, over the results area, over a calculation-steps placeholder
+    right = plot placeholder, over the results area, over a collapsible Calculation steps panel
 
 The GUI only collects raw text and hands it to core.estimate(...); all checking and
 all math happen in the core. Errors are shown in red in the window, never in popups.
@@ -12,12 +12,14 @@ import dataclasses
 import tkinter as tk
 from tkinter import ttk
 
-from . import core, units
+from . import core, steps, units
 from .timefmt import format_time, parse_time
 
 ERROR_COLOUR = "#c62828"
 WARNING_COLOUR = "#b36b00"
 NORMAL_COLOUR = "#000000"
+STEPS_COLLAPSED = "\u25b8 Calculation steps"
+STEPS_EXPANDED = "\u25be Calculation steps"
 
 
 class SolarEstimatorApp(ttk.Frame):
@@ -167,11 +169,55 @@ class SolarEstimatorApp(ttk.Frame):
         )
         self.results_label.pack(anchor="w")
 
-        # Placeholder for the future calculation steps (#6).
-        steps_frame = ttk.LabelFrame(right, text="Calculation Steps", padding=6)
+        # Calculation steps (#6): a toggle button over a read-only text box, collapsed
+        # by default. Filled from Result.steps after each Estimate.
+        steps_frame = ttk.Frame(right)
         steps_frame.grid(row=2, column=0, sticky="nsew")
-        self.steps_text = tk.Text(steps_frame, height=8, wrap="word", state="disabled")
-        self.steps_text.pack(fill="both", expand=True)
+        steps_frame.columnconfigure(0, weight=1)
+        steps_frame.rowconfigure(1, weight=1)
+        self.steps_toggle = ttk.Button(
+            steps_frame, text=STEPS_COLLAPSED, command=self.toggle_steps
+        )
+        self.steps_toggle.grid(row=0, column=0, sticky="w")
+        self.steps_body = ttk.Frame(steps_frame)
+        self.steps_body.columnconfigure(0, weight=1)
+        self.steps_body.rowconfigure(0, weight=1)
+        self.steps_text = tk.Text(
+            self.steps_body, height=10, wrap="none", state="disabled",
+            font="TkFixedFont",  # monospace, so formulas line up
+        )
+        steps_scroll_y = ttk.Scrollbar(
+            self.steps_body, orient="vertical", command=self.steps_text.yview
+        )
+        steps_scroll_x = ttk.Scrollbar(
+            self.steps_body, orient="horizontal", command=self.steps_text.xview
+        )
+        self.steps_text.configure(
+            yscrollcommand=steps_scroll_y.set, xscrollcommand=steps_scroll_x.set
+        )
+        self.steps_text.grid(row=0, column=0, sticky="nsew")
+        steps_scroll_y.grid(row=0, column=1, sticky="ns")
+        steps_scroll_x.grid(row=1, column=0, sticky="ew")
+        self._steps_open = False  # body is gridded only while open
+
+    # ------------------------------------------------------- calculation steps
+
+    def toggle_steps(self):
+        """Show or hide the Calculation steps text box."""
+        self._steps_open = not self._steps_open
+        if self._steps_open:
+            self.steps_body.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+            self.steps_toggle.configure(text=STEPS_EXPANDED)
+        else:
+            self.steps_body.grid_remove()
+            self.steps_toggle.configure(text=STEPS_COLLAPSED)
+
+    def _show_steps(self, lines):
+        """Replace the Calculation steps text with the given lines (empty clears it)."""
+        self.steps_text.configure(state="normal")
+        self.steps_text.delete("1.0", "end")
+        self.steps_text.insert("1.0", "\n".join(lines))
+        self.steps_text.configure(state="disabled")
 
     # ------------------------------------------------------------------- unit
 
@@ -195,7 +241,9 @@ class SolarEstimatorApp(ttk.Frame):
         self._on_row_selected()
         # Re-show the last Estimate in the new unit (values are stored in watts).
         if self._last_result is not None and not self._last_result.error:
-            self.show_result(dataclasses.replace(self._last_result, unit=new_unit))
+            reshown = dataclasses.replace(self._last_result, unit=new_unit)
+            reshown.steps = steps.describe(reshown)  # steps are written in the unit
+            self.show_result(reshown)
 
     # --------------------------------------------------------- Readings table
 
@@ -289,6 +337,7 @@ class SolarEstimatorApp(ttk.Frame):
         if result.error:
             self.results_label.configure(text=result.error, foreground=ERROR_COLOUR)
             self.warnings_label.configure(text="")
+            self._show_steps([])
             return
         unit = result.unit
         lines = [
@@ -307,6 +356,7 @@ class SolarEstimatorApp(ttk.Frame):
         self.warnings_label.configure(
             text="\n".join(f"Warning: {warning}" for warning in result.warnings)
         )
+        self._show_steps(result.steps)
 
 def run():
     root = tk.Tk()
