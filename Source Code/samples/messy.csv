@@ -1,0 +1,13 @@
+# Messy: out of time order, HH:MM mixed with decimal hours, comments, a blank line and one
+# harmless exact duplicate (10:00 = 10 h). Loads fine; estimating gives warnings.
+time,output_W
+12:00,980
+# morning Readings, typed in late
+8,350
+06:00,0
+
+10:00,760
+14.5,690
+10,760
+16:00,360
+18,0
