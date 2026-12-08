@@ -15,6 +15,7 @@ from . import core
 from .timefmt import format_time
 
 ERROR_COLOUR = "#c62828"
+WARNING_COLOUR = "#b36b00"
 NORMAL_COLOUR = "#000000"
 
 
@@ -189,16 +190,28 @@ class SolarEstimatorApp(ttk.Frame):
         self.show_result(result)
 
     def show_result(self, result):
+        """Show the Result: refusals in red, the Estimate in black, warnings in amber."""
+        # Warnings get their own amber label under the main results label.
+        if not hasattr(self, "warnings_label"):
+            self.warnings_label = ttk.Label(
+                self.results_label.master, text="", foreground=WARNING_COLOUR,
+                justify="left", wraplength=480,
+            )
+            self.warnings_label.pack(anchor="w")
         if result.error:
             self.results_label.configure(text=result.error, foreground=ERROR_COLOUR)
+            self.warnings_label.configure(text="")
             return
         lines = [f"Estimate: {result.estimate:.2f} W at {format_time(result.target_minutes)}"]
+        if result.exact_match:
+            lines[0] += " (exact match)"
         lines.append("Readings Used:")
         for reading in result.readings_used:
             lines.append(f"  {format_time(reading.minutes)} – {reading.watts:.2f} W")
-        lines.extend(f"Note: {warning}" for warning in result.warnings)
         self.results_label.configure(text="\n".join(lines), foreground=NORMAL_COLOUR)
-
+        self.warnings_label.configure(
+            text="\n".join(f"Warning: {warning}" for warning in result.warnings)
+        )
 
 def run():
     root = tk.Tk()

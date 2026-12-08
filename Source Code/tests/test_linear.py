@@ -43,7 +43,7 @@ class LinearEstimateTest(unittest.TestCase):
         result = estimate([("09:00", 500), ("11:00", 900)], "07:00")
         self.assertIsNone(result.estimate)
         self.assertIsNotNone(result.error)
-        self.assertIn("outside the Data Range", result.error)
+        self.assertIn("outside the Readings", result.error)
         self.assertEqual(result.readings_used, [])
 
     def test_bad_input_is_refused_not_raised(self):
