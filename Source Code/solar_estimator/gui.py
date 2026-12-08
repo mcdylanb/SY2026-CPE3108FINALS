@@ -8,11 +8,12 @@ The GUI only collects raw text and hands it to core.estimate(...); all checking 
 all math happen in the core. Errors are shown in red in the window, never in popups.
 """
 
+import dataclasses
 import tkinter as tk
 from tkinter import ttk
 
-from . import core
-from .timefmt import format_time
+from . import core, units
+from .timefmt import format_time, parse_time
 
 ERROR_COLOUR = "#c62828"
 WARNING_COLOUR = "#b36b00"
@@ -29,6 +30,7 @@ class SolarEstimatorApp(ttk.Frame):
         self.columnconfigure(1, weight=2)
         self.rowconfigure(0, weight=1)
 
+        self._last_result = None
         self._build_left_panel()
         self._build_right_panel()
 
@@ -40,9 +42,21 @@ class SolarEstimatorApp(ttk.Frame):
         left.rowconfigure(1, weight=1)
         left.columnconfigure(0, weight=1)
 
-        ttk.Label(left, text="Readings", font=("TkDefaultFont", 11, "bold")).grid(
+        heading_row = ttk.Frame(left)
+        heading_row.grid(row=0, column=0, sticky="ew")
+        ttk.Label(heading_row, text="Readings", font=("TkDefaultFont", 11, "bold")).grid(
             row=0, column=0, sticky="w"
         )
+        # The Dataset's unit, chosen once for all Readings (no guessing from magnitude).
+        ttk.Label(heading_row, text="Unit").grid(row=0, column=1, padx=(12, 4))
+        self.unit_var = tk.StringVar(value=units.UNITS[0])
+        self._shown_unit = self.unit_var.get()
+        unit_box = ttk.Combobox(
+            heading_row, textvariable=self.unit_var, values=units.UNITS,
+            state="readonly", width=4,
+        )
+        unit_box.grid(row=0, column=2)
+        unit_box.bind("<<ComboboxSelected>>", self._on_unit_changed)
 
         # Readings table.
         table_frame = ttk.Frame(left)
@@ -54,7 +68,7 @@ class SolarEstimatorApp(ttk.Frame):
             selectmode="browse",
         )
         self.table.heading("time", text="Time (HH:MM)")
-        self.table.heading("output", text="Output (W)")
+        self.table.heading("output", text=self._output_heading())
         self.table.column("time", width=110, anchor="center")
         self.table.column("output", width=110, anchor="e")
         self.table.grid(row=0, column=0, sticky="nsew")
@@ -67,7 +81,8 @@ class SolarEstimatorApp(ttk.Frame):
         entry_row = ttk.Frame(left)
         entry_row.grid(row=2, column=0, sticky="ew")
         ttk.Label(entry_row, text="Time").grid(row=0, column=0, sticky="w")
-        ttk.Label(entry_row, text="Output (W)").grid(row=0, column=1, sticky="w")
+        self.output_label = ttk.Label(entry_row, text=self._output_heading())
+        self.output_label.grid(row=0, column=1, sticky="w")
         self.time_var = tk.StringVar()
         self.output_var = tk.StringVar()
         self.time_entry = ttk.Entry(entry_row, textvariable=self.time_var, width=10)
@@ -89,7 +104,9 @@ class SolarEstimatorApp(ttk.Frame):
         # Target Time + Estimate.
         target_row = ttk.Frame(left)
         target_row.grid(row=5, column=0, sticky="ew")
-        ttk.Label(target_row, text="Target Time (HH:MM)").grid(row=0, column=0, sticky="w")
+        ttk.Label(target_row, text="Target Time (HH:MM or hours, e.g. 13.5)").grid(
+            row=0, column=0, columnspan=2, sticky="w"
+        )
         self.target_var = tk.StringVar()
         self.target_entry = ttk.Entry(target_row, textvariable=self.target_var, width=10)
         self.target_entry.grid(row=1, column=0, sticky="w", padx=(0, 4))
@@ -126,19 +143,46 @@ class SolarEstimatorApp(ttk.Frame):
         self.steps_text = tk.Text(steps_frame, height=8, wrap="word", state="disabled")
         self.steps_text.pack(fill="both", expand=True)
 
+    # ------------------------------------------------------------------- unit
+
+    def _output_heading(self):
+        return f"Output ({self.unit_var.get()})"
+
+    def _on_unit_changed(self, _event=None):
+        """Re-display the Dataset's outputs in the newly chosen unit (same power)."""
+        old_unit, new_unit = self._shown_unit, self.unit_var.get()
+        if old_unit == new_unit:
+            return
+        for row in self.table.get_children():
+            raw_time, raw_output = self.table.item(row, "values")
+            watts = units.to_watts(raw_output, old_unit)
+            self.table.item(
+                row, values=(raw_time, units.format_number(units.from_watts(watts, new_unit)))
+            )
+        self._shown_unit = new_unit
+        self.table.heading("output", text=self._output_heading())
+        self.output_label.configure(text=self._output_heading())
+        self._on_row_selected()
+        # Re-show the last Estimate in the new unit (values are stored in watts).
+        if self._last_result is not None and not self._last_result.error:
+            self.show_result(dataclasses.replace(self._last_result, unit=new_unit))
+
     # --------------------------------------------------------- Readings table
 
     def _entry_values(self):
-        """Return the (time, output) typed in the entry row, or None after showing an error."""
+        """Return the (time, output) typed in the entry row, or None after showing an error.
+
+        The time is returned as HH:MM even if it was typed as decimal hours.
+        """
         raw_time = self.time_var.get().strip()
         raw_output = self.output_var.get().strip()
         try:
-            core.parse_readings([(raw_time, raw_output)])
+            core.parse_readings([(raw_time, raw_output)], self.unit_var.get())
         except ValueError as exc:
             self.form_message.configure(text=str(exc).replace("Reading 1: ", ""))
             return None
         self.form_message.configure(text="")
-        return raw_time, raw_output
+        return format_time(parse_time(raw_time)), raw_output
 
     def _clear_entry_row(self):
         self.time_var.set("")
@@ -186,11 +230,15 @@ class SolarEstimatorApp(ttk.Frame):
     # --------------------------------------------------------------- estimate
 
     def run_estimate(self):
-        result = core.estimate(self.readings_raw(), self.target_var.get(), method="linear")
+        result = core.estimate(
+            self.readings_raw(), self.target_var.get(), method="linear",
+            unit=self.unit_var.get(),
+        )
         self.show_result(result)
 
     def show_result(self, result):
         """Show the Result: refusals in red, the Estimate in black, warnings in amber."""
+        self._last_result = result
         # Warnings get their own amber label under the main results label.
         if not hasattr(self, "warnings_label"):
             self.warnings_label = ttk.Label(
@@ -202,12 +250,18 @@ class SolarEstimatorApp(ttk.Frame):
             self.results_label.configure(text=result.error, foreground=ERROR_COLOUR)
             self.warnings_label.configure(text="")
             return
-        lines = [f"Estimate: {result.estimate:.2f} W at {format_time(result.target_minutes)}"]
+        unit = result.unit
+        lines = [
+            f"Estimate: {units.format_output(result.estimate, unit)} "
+            f"at {format_time(result.target_minutes)}"
+        ]
         if result.exact_match:
             lines[0] += " (exact match)"
         lines.append("Readings Used:")
         for reading in result.readings_used:
-            lines.append(f"  {format_time(reading.minutes)} – {reading.watts:.2f} W")
+            lines.append(
+                f"  {format_time(reading.minutes)} – {units.format_output(reading.watts, unit)}"
+            )
         self.results_label.configure(text="\n".join(lines), foreground=NORMAL_COLOUR)
         self.warnings_label.configure(
             text="\n".join(f"Warning: {warning}" for warning in result.warnings)
