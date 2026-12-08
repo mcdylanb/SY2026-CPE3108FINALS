@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import methods, rules, units
+from . import methods, rules, steps, units
 from .timefmt import parse_time
 
 
@@ -35,7 +35,7 @@ class Result:
     error: str | None = None  # set when refused
     exact_match: bool = False
     raw_estimate: float | None = None  # before clamping negatives to 0
-    steps: list[str] = field(default_factory=list)
+    steps: list[str] = field(default_factory=list)  # calculation steps; see steps.py
     unit: str = "W"  # the Dataset's unit, for display only; values above stay in watts
 
 
@@ -82,6 +82,12 @@ def _refuse(message, method, target_minutes=None):
         method=method,
         error=message,
     )
+
+
+def _with_steps(result):
+    """Attach the calculation steps, built from the Result's own Readings Used and Target Time."""
+    result.steps = steps.describe(result)
+    return result
 
 
 def parse_readings(readings_raw, unit="W"):
@@ -151,7 +157,7 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
     match = rules.find_exact_match(readings, target_minutes)
     if match is not None:
         # No interpolation needed: the Estimate is the Reading itself.
-        return Result(
+        return _with_steps(Result(
             estimate=match.watts,
             target_minutes=target_minutes,
             readings_used=[match],
@@ -160,7 +166,7 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
             exact_match=True,
             raw_estimate=match.watts,
             unit=unit,
-        )
+        ))
 
     if method == "lagrange" and points != "all" and points > len(readings):
         warnings.append(
@@ -179,7 +185,7 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
         value = 0.0
         warnings.append(_clamp_warning(raw_value, unit))
 
-    return Result(
+    return _with_steps(Result(
         estimate=value,
         target_minutes=target_minutes,
         readings_used=list(used),
@@ -187,4 +193,4 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
         warnings=warnings,
         raw_estimate=raw_value,
         unit=unit,
-    )
+    ))
