@@ -1,0 +1,208 @@
+"""Tkinter window for the Solar Output Estimator.
+
+Layout:
+    left  = Readings table + entry row (Add / Edit / Delete) + Target Time + Estimate
+    right = plot placeholder, over the results area, over a calculation-steps placeholder
+
+The GUI only collects raw text and hands it to core.estimate(...); all checking and
+all math happen in the core. Errors are shown in red in the window, never in popups.
+"""
+
+import tkinter as tk
+from tkinter import ttk
+
+from . import core
+from .timefmt import format_time
+
+ERROR_COLOUR = "#c62828"
+NORMAL_COLOUR = "#000000"
+
+
+class SolarEstimatorApp(ttk.Frame):
+    def __init__(self, master):
+        super().__init__(master, padding=10)
+        self.grid(row=0, column=0, sticky="nsew")
+        master.columnconfigure(0, weight=1)
+        master.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.columnconfigure(1, weight=2)
+        self.rowconfigure(0, weight=1)
+
+        self._build_left_panel()
+        self._build_right_panel()
+
+    # ------------------------------------------------------------------ layout
+
+    def _build_left_panel(self):
+        left = ttk.Frame(self)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        left.rowconfigure(1, weight=1)
+        left.columnconfigure(0, weight=1)
+
+        ttk.Label(left, text="Readings", font=("TkDefaultFont", 11, "bold")).grid(
+            row=0, column=0, sticky="w"
+        )
+
+        # Readings table.
+        table_frame = ttk.Frame(left)
+        table_frame.grid(row=1, column=0, sticky="nsew", pady=(4, 6))
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+        self.table = ttk.Treeview(
+            table_frame, columns=("time", "output"), show="headings", height=12,
+            selectmode="browse",
+        )
+        self.table.heading("time", text="Time (HH:MM)")
+        self.table.heading("output", text="Output (W)")
+        self.table.column("time", width=110, anchor="center")
+        self.table.column("output", width=110, anchor="e")
+        self.table.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.table.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.table.configure(yscrollcommand=scrollbar.set)
+        self.table.bind("<<TreeviewSelect>>", self._on_row_selected)
+
+        # Inline entry row for adding / editing a Reading.
+        entry_row = ttk.Frame(left)
+        entry_row.grid(row=2, column=0, sticky="ew")
+        ttk.Label(entry_row, text="Time").grid(row=0, column=0, sticky="w")
+        ttk.Label(entry_row, text="Output (W)").grid(row=0, column=1, sticky="w")
+        self.time_var = tk.StringVar()
+        self.output_var = tk.StringVar()
+        self.time_entry = ttk.Entry(entry_row, textvariable=self.time_var, width=10)
+        self.output_entry = ttk.Entry(entry_row, textvariable=self.output_var, width=12)
+        self.time_entry.grid(row=1, column=0, padx=(0, 4))
+        self.output_entry.grid(row=1, column=1, padx=(0, 4))
+        self.output_entry.bind("<Return>", lambda _event: self.add_reading())
+
+        buttons = ttk.Frame(left)
+        buttons.grid(row=3, column=0, sticky="w", pady=(4, 0))
+        ttk.Button(buttons, text="Add", command=self.add_reading).grid(row=0, column=0)
+        ttk.Button(buttons, text="Edit", command=self.edit_reading).grid(row=0, column=1, padx=4)
+        ttk.Button(buttons, text="Delete", command=self.delete_reading).grid(row=0, column=2)
+
+        # Inline message line for problems with the entry row (red, not a popup).
+        self.form_message = ttk.Label(left, text="", foreground=ERROR_COLOUR, wraplength=260)
+        self.form_message.grid(row=4, column=0, sticky="w", pady=(2, 8))
+
+        # Target Time + Estimate.
+        target_row = ttk.Frame(left)
+        target_row.grid(row=5, column=0, sticky="ew")
+        ttk.Label(target_row, text="Target Time (HH:MM)").grid(row=0, column=0, sticky="w")
+        self.target_var = tk.StringVar()
+        self.target_entry = ttk.Entry(target_row, textvariable=self.target_var, width=10)
+        self.target_entry.grid(row=1, column=0, sticky="w", padx=(0, 4))
+        # Enter estimates; nothing is recomputed per keystroke.
+        self.target_entry.bind("<Return>", lambda _event: self.run_estimate())
+        ttk.Button(target_row, text="Estimate", command=self.run_estimate).grid(row=1, column=1)
+
+    def _build_right_panel(self):
+        right = ttk.Frame(self)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(0, weight=3)
+        right.rowconfigure(2, weight=2)
+
+        # Placeholder for the future plot (#5). Draw into self.plot_frame.
+        self.plot_frame = ttk.LabelFrame(right, text="Plot", padding=6)
+        self.plot_frame.grid(row=0, column=0, sticky="nsew")
+        ttk.Label(self.plot_frame, text="(plot will appear here)", foreground="#777777").pack(
+            expand=True
+        )
+
+        # Results area: the Estimate and Readings Used, or an error in red.
+        results_frame = ttk.LabelFrame(right, text="Result", padding=6)
+        results_frame.grid(row=1, column=0, sticky="ew", pady=8)
+        self.results_label = ttk.Label(
+            results_frame, text="Add Readings, enter a Target Time, then press Estimate.",
+            justify="left", wraplength=480,
+        )
+        self.results_label.pack(anchor="w")
+
+        # Placeholder for the future calculation steps (#6).
+        steps_frame = ttk.LabelFrame(right, text="Calculation Steps", padding=6)
+        steps_frame.grid(row=2, column=0, sticky="nsew")
+        self.steps_text = tk.Text(steps_frame, height=8, wrap="word", state="disabled")
+        self.steps_text.pack(fill="both", expand=True)
+
+    # --------------------------------------------------------- Readings table
+
+    def _entry_values(self):
+        """Return the (time, output) typed in the entry row, or None after showing an error."""
+        raw_time = self.time_var.get().strip()
+        raw_output = self.output_var.get().strip()
+        try:
+            core.parse_readings([(raw_time, raw_output)])
+        except ValueError as exc:
+            self.form_message.configure(text=str(exc).replace("Reading 1: ", ""))
+            return None
+        self.form_message.configure(text="")
+        return raw_time, raw_output
+
+    def _clear_entry_row(self):
+        self.time_var.set("")
+        self.output_var.set("")
+        self.time_entry.focus_set()
+
+    def _on_row_selected(self, _event=None):
+        selected = self.table.selection()
+        if selected:
+            raw_time, raw_output = self.table.item(selected[0], "values")
+            self.time_var.set(raw_time)
+            self.output_var.set(raw_output)
+
+    def add_reading(self):
+        values = self._entry_values()
+        if values is None:
+            return
+        self.table.insert("", "end", values=values)
+        self.table.selection_remove(self.table.selection())
+        self._clear_entry_row()
+
+    def edit_reading(self):
+        selected = self.table.selection()
+        if not selected:
+            self.form_message.configure(text="Select a Reading in the table to edit.")
+            return
+        values = self._entry_values()
+        if values is None:
+            return
+        self.table.item(selected[0], values=values)
+
+    def delete_reading(self):
+        selected = self.table.selection()
+        if not selected:
+            self.form_message.configure(text="Select a Reading in the table to delete.")
+            return
+        self.table.delete(selected[0])
+        self.form_message.configure(text="")
+        self._clear_entry_row()
+
+    def readings_raw(self):
+        """All Readings in the table as raw (time, output) text pairs."""
+        return [tuple(self.table.item(row, "values")) for row in self.table.get_children()]
+
+    # --------------------------------------------------------------- estimate
+
+    def run_estimate(self):
+        result = core.estimate(self.readings_raw(), self.target_var.get(), method="linear")
+        self.show_result(result)
+
+    def show_result(self, result):
+        if result.error:
+            self.results_label.configure(text=result.error, foreground=ERROR_COLOUR)
+            return
+        lines = [f"Estimate: {result.estimate:.2f} W at {format_time(result.target_minutes)}"]
+        lines.append("Readings Used:")
+        for reading in result.readings_used:
+            lines.append(f"  {format_time(reading.minutes)} – {reading.watts:.2f} W")
+        lines.extend(f"Note: {warning}" for warning in result.warnings)
+        self.results_label.configure(text="\n".join(lines), foreground=NORMAL_COLOUR)
+
+
+def run():
+    root = tk.Tk()
+    root.title("Solar Output Estimator")
+    root.minsize(820, 520)
+    SolarEstimatorApp(root)
+    root.mainloop()
