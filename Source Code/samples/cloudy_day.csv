@@ -1,0 +1,16 @@
+# Cloudy day: same hours as clear_day.csv, but a passing cloud causes a sharp dip at 13:00,
+# so Linear (two neighbours) and Lagrange (a curve through several Readings) disagree near it.
+time,output_W
+06:00,0
+07:00,140
+08:00,340
+09:00,550
+10:00,740
+11:00,890
+12:00,950
+13:00,320
+14:00,760
+15:00,570
+16:00,350
+17:00,140
+18:00,0

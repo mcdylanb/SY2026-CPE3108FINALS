@@ -1,0 +1,7 @@
+# Sparse: only four widely spaced Readings. A 4-point Lagrange curve swings below zero
+# between 06:00 and 09:30 (about -121 W at 07:00), while Linear stays positive.
+time,output_W
+06:00,0
+09:30,250
+12:00,1000
+18:00,0

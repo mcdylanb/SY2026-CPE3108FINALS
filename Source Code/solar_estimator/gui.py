@@ -10,9 +10,9 @@ all math happen in the core. Errors are shown in red in the window, never in pop
 
 import dataclasses
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
-from . import core, units
+from . import core, csvio, units
 from .timefmt import format_time, parse_time
 
 ERROR_COLOUR = "#c62828"
@@ -96,6 +96,12 @@ class SolarEstimatorApp(ttk.Frame):
         ttk.Button(buttons, text="Add", command=self.add_reading).grid(row=0, column=0)
         ttk.Button(buttons, text="Edit", command=self.edit_reading).grid(row=0, column=1, padx=4)
         ttk.Button(buttons, text="Delete", command=self.delete_reading).grid(row=0, column=2)
+        ttk.Button(buttons, text="Load CSV", command=self.load_csv).grid(
+            row=1, column=0, pady=(4, 0)
+        )
+        ttk.Button(buttons, text="Save CSV", command=self.save_csv).grid(
+            row=1, column=1, padx=4, pady=(4, 0)
+        )
 
         # Inline message line for problems with the entry row (red, not a popup).
         self.form_message = ttk.Label(left, text="", foreground=ERROR_COLOUR, wraplength=260)
@@ -226,6 +232,63 @@ class SolarEstimatorApp(ttk.Frame):
     def readings_raw(self):
         """All Readings in the table as raw (time, output) text pairs."""
         return [tuple(self.table.item(row, "values")) for row in self.table.get_children()]
+
+    # -------------------------------------------------------------------- CSV
+
+    _CSV_TYPES = [("CSV files", "*.csv"), ("All files", "*.*")]
+
+    def _show_error(self, message):
+        """Show a problem in the results area in red (never a popup)."""
+        self.show_result(core.Result(
+            estimate=None, target_minutes=None, readings_used=[], method="linear",
+            error=message,
+        ))
+
+    def load_csv(self):
+        """Replace the table with a Dataset from a CSV file; its header sets the unit."""
+        path = filedialog.askopenfilename(title="Load Dataset", filetypes=self._CSV_TYPES)
+        if not path:
+            return
+        try:
+            rows, unit = csvio.load_dataset(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            self._show_error(f"Could not read {path}: {exc}")
+            return
+        except ValueError as exc:
+            self._show_error(f"Could not load {path}:\n{exc}")
+            return
+        self.table.delete(*self.table.get_children())
+        for raw_time, raw_output in rows:
+            self.table.insert("", "end", values=(raw_time, raw_output))
+        self.unit_var.set(unit)
+        self._shown_unit = unit
+        self.table.heading("output", text=self._output_heading())
+        self.output_label.configure(text=self._output_heading())
+        self.form_message.configure(text="")
+        self._last_result = None
+        self.results_label.configure(
+            text=f"Loaded {len(rows)} Readings ({unit}) from {path}.",
+            foreground=NORMAL_COLOUR,
+        )
+        if hasattr(self, "warnings_label"):
+            self.warnings_label.configure(text="")
+
+    def save_csv(self):
+        """Write the table to a CSV file in the current unit."""
+        path = filedialog.asksaveasfilename(
+            title="Save Dataset", defaultextension=".csv", filetypes=self._CSV_TYPES
+        )
+        if not path:
+            return
+        try:
+            csvio.save_dataset(path, self.readings_raw(), self.unit_var.get())
+        except (OSError, ValueError) as exc:
+            self._show_error(f"Could not save {path}: {exc}")
+            return
+        self.results_label.configure(
+            text=f"Saved {len(self.readings_raw())} Readings to {path}.",
+            foreground=NORMAL_COLOUR,
+        )
 
     # --------------------------------------------------------------- estimate
 
