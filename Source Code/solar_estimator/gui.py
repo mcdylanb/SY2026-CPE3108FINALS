@@ -114,6 +114,36 @@ class SolarEstimatorApp(ttk.Frame):
         self.target_entry.bind("<Return>", lambda _event: self.run_estimate())
         ttk.Button(target_row, text="Estimate", command=self.run_estimate).grid(row=1, column=1)
 
+        self._build_method_controls(left, row=6)
+
+    def _build_method_controls(self, parent, row):
+        """Method selector (Linear / Lagrange) and Points selector (Lagrange only)."""
+        method_row = ttk.Frame(parent)
+        method_row.grid(row=row, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(method_row, text="Method").grid(row=0, column=0, sticky="w")
+        ttk.Label(method_row, text="Points").grid(row=0, column=1, sticky="w")
+        self.method_var = tk.StringVar(value="Linear")
+        self.method_box = ttk.Combobox(
+            method_row, textvariable=self.method_var, values=("Linear", "Lagrange"),
+            state="readonly", width=10,
+        )
+        self.method_box.grid(row=1, column=0, padx=(0, 4))
+        self.points_var = tk.StringVar(value="4")
+        self.points_box = ttk.Combobox(
+            method_row, textvariable=self.points_var,
+            values=("2", "3", "4", "5", "6", "All"), state="readonly", width=5,
+        )
+        self.points_box.grid(row=1, column=1)
+        self.method_box.bind("<<ComboboxSelected>>", self._on_method_changed)
+        self._on_method_changed()
+
+    def _on_method_changed(self, _event=None):
+        """Points only matter for Lagrange, so grey them out for Linear."""
+        if self.method_var.get() == "Lagrange":
+            self.points_box.configure(state="readonly")
+        else:
+            self.points_box.configure(state="disabled")
+
     def _build_right_panel(self):
         right = ttk.Frame(self)
         right.grid(row=0, column=1, sticky="nsew")
@@ -231,10 +261,20 @@ class SolarEstimatorApp(ttk.Frame):
 
     def run_estimate(self):
         result = core.estimate(
-            self.readings_raw(), self.target_var.get(), method="linear",
+            self.readings_raw(), self.target_var.get(),
+            method=self.method_var.get().lower(), points=self.points_var.get(),
             unit=self.unit_var.get(),
         )
         self.show_result(result)
+
+    @staticmethod
+    def _method_label(result):
+        """E.g. "Linear", or "Lagrange, 4 points" (the number actually used)."""
+        if result.method == "lagrange":
+            if result.exact_match:
+                return "Lagrange"
+            return f"Lagrange, {len(result.readings_used)} points"
+        return result.method.capitalize()
 
     def show_result(self, result):
         """Show the Result: refusals in red, the Estimate in black, warnings in amber."""
@@ -252,7 +292,8 @@ class SolarEstimatorApp(ttk.Frame):
             return
         unit = result.unit
         lines = [
-            f"Estimate: {units.format_output(result.estimate, unit)} "
+            f"Estimate ({self._method_label(result)}): "
+            f"{units.format_output(result.estimate, unit)} "
             f"at {format_time(result.target_minutes)}"
         ]
         if result.exact_match:

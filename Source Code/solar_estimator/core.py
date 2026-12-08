@@ -30,19 +30,47 @@ class Result:
     estimate: float | None  # watts (internal); None when refused
     target_minutes: int | None
     readings_used: list[Reading]
-    method: str  # "linear" (later "lagrange")
+    method: str  # "linear" or "lagrange"
     warnings: list[str] = field(default_factory=list)
     error: str | None = None  # set when refused
     exact_match: bool = False
-    raw_estimate: float | None = None
+    raw_estimate: float | None = None  # before clamping negatives to 0
     steps: list[str] = field(default_factory=list)
     unit: str = "W"  # the Dataset's unit, for display only; values above stay in watts
 
 
-# Method name -> function(readings, target_minutes) -> (estimate_watts, readings_used)
+# Method name -> function(readings, target_minutes, points) -> (estimate_watts, readings_used)
 METHODS = {
-    "linear": methods.linear,
+    # Linear always uses the two bracketing Readings, so it ignores points.
+    "linear": lambda readings, target_minutes, points: methods.linear(
+        readings, target_minutes
+    ),
+    "lagrange": methods.lagrange,
 }
+
+# Allowed values for the Lagrange Points setting.
+MIN_POINTS, MAX_POINTS = 2, 6
+
+
+def parse_points(raw):
+    """Turn the Points setting into an int (2-6) or "all". Raises ValueError."""
+    text = str(raw).strip().lower()
+    if text == "all":
+        return "all"
+    if text.isdigit() and MIN_POINTS <= int(text) <= MAX_POINTS:
+        return int(text)
+    raise ValueError(
+        f'Points "{raw}" is not valid; choose {MIN_POINTS}–{MAX_POINTS} or All.'
+    )
+
+
+def _clamp_warning(raw_watts, unit="W"):
+    """Warning shown when a negative raw Estimate is clamped to 0, in the Dataset's unit."""
+    raw_text = units.format_output(raw_watts, unit).replace("-", "\u2212")  # typographic minus
+    return (
+        f"Raw estimate {raw_text} was clamped to 0 {unit}: "
+        "a panel can't produce negative power"
+    )
 
 
 def _refuse(message, method, target_minutes=None):
@@ -83,14 +111,20 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
 
     readings_raw: list of (time, output) pairs, e.g. [("09:00", 500), ("11:00", 900)]
     target_raw:   the Target Time, e.g. "10:30"
-    method:       "linear" (the only Method so far)
-    points:       how many Readings Lagrange should use (ignored by Linear)
+    method:       "linear" or "lagrange"
+    points:       how many Readings Lagrange should use: 2-6 or "all" (ignored by Linear)
     unit:         the Dataset's unit, "W" or "kW"; Reading outputs are typed in it.
                   Result.estimate and Reading.watts are always in watts.
     """
     method = str(method).strip().lower()
     if method not in METHODS:
         return _refuse(f'Unknown Method "{method}".', method)
+
+    if method == "lagrange":
+        try:
+            points = parse_points(points)
+        except ValueError as exc:
+            return _refuse(str(exc), method)
 
     try:
         unit = units.normalise_unit(unit)
@@ -128,10 +162,22 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
             unit=unit,
         )
 
+    if method == "lagrange" and points != "all" and points > len(readings):
+        warnings.append(
+            f"Only {len(readings)} Readings available; using all {len(readings)} "
+            f"(asked for {points})"
+        )
+
     try:
-        value, used = METHODS[method](readings, target_minutes)
+        raw_value, used = METHODS[method](readings, target_minutes, points)
     except (ValueError, ZeroDivisionError) as exc:
         return _refuse(f"Could not estimate: {exc}", method, target_minutes)
+
+    # A panel can't produce negative power: clamp, but keep the raw value for display.
+    value = raw_value
+    if raw_value < 0:
+        value = 0.0
+        warnings.append(_clamp_warning(raw_value, unit))
 
     return Result(
         estimate=value,
@@ -139,6 +185,6 @@ def estimate(readings_raw, target_raw, method="linear", points=4, *, unit="W") -
         readings_used=list(used),
         method=method,
         warnings=warnings,
-        raw_estimate=value,
+        raw_estimate=raw_value,
         unit=unit,
     )
