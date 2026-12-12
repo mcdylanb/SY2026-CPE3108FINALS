@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.claude/
+
+# Submission zips built by make_submission.py
+*.zip

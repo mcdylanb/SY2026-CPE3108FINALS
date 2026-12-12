@@ -1,0 +1,10 @@
+# Invalid: 11:00 appears twice with different outputs and one time (12:75) does not exist.
+# Loading is refused with an error naming each bad line.
+time,output_W
+06:00,0
+09:00,560
+11:00,910
+12:75,980
+11:00,870
+15:00,580
+18:00,0
